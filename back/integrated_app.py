@@ -1,162 +1,56 @@
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify
 from flask_cors import CORS
-import torch
-import pandas as pd
-import numpy as np
 from PIL import Image
-import torchvision.transforms as transforms
-from sklearn.metrics.pairwise import cosine_similarity
-import ast
 import os
-import torch.nn as nn
-# ===== 예은이의 커스텀 모델 구조 =====
-from model_similarity import EmbeddingNet
-from model import MyLandmarkModel
-from view_pic_feature import FeatureExtractor
+import time
 
-class MyLandmarkModel(nn.Module):
-    def __init__(self):
-        super(MyLandmarkModel, self).__init__()
-        self.features = nn.Sequential(
-            nn.Conv2d(3, 16, kernel_size=3, padding=1),  # 기존 저장된 모델 구조
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            nn.Conv2d(16, 32, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(2),
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(2)
-        )
-        self.classifier = nn.Sequential(
-    nn.ReLU(),                     # classifier.0
-    nn.Linear(64 * 28 * 28, 512),  # classifier.1
-    nn.ReLU(),                     # classifier.2
-    nn.Linear(512, 44)             # classifier.3
-)
-
-
-    def forward(self, x):
-        x = self.features(x)
-        x = x.view(x.size(0), -1)
-        x = self.classifier(x)
-        return x
-
-
-# ===== Flask 세팅 =====
 app = Flask(__name__)
 CORS(app)
 
-# ===== 디바이스 설정 =====
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-# ===== 전처리 설정 =====
-transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.ToTensor(),
-    transforms.Normalize([0.5]*3, [0.5]*3)
-])
+# --- 실제 모델 호출 자리 ---
+def find_similar_eyes(image_path: str):
+    """
+    TODO: 나중에 model_similarity/search.py 의 함수를 불러와서
+          유사도 계산 + 병원/의사 추천 결과를 return 하세요.
+          지금은 더미 데이터를 반환합니다.
+    """
+    # 예시 더미 결과
+    return {
+        "query_image": os.path.basename(image_path),
+        "hospitals": [
+            {"name": "서울 캡스톤성형외과", "rating": 4.9, "address": "서울 강남구 어딘가", "lat": 37.4979, "lng": 127.0276},
+            {"name": "강남 라인업의원", "rating": 4.7, "address": "서울 강남구 어딘가2", "lat": 37.5021, "lng": 127.0262},
+            {"name": "부산 더뷰티클리닉", "rating": 4.8, "address": "부산 해운대구 어딘가", "lat": 35.1632, "lng": 129.1630},
+        ]
+    }
 
-# ===== 모델 로드 =====
-embedding_model = EmbeddingNet().to(device)
-embedding_model.load_state_dict(torch.load("eye_embedding_model.pth", map_location=device))
-embedding_model.eval()
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "ts": int(time.time())})
 
+@app.route("/analyze", methods=["POST"])
+def analyze():
+    if "image" not in request.files:
+        return jsonify({"error": "no file field 'image'"}), 400
 
-landmark_model = MyLandmarkModel().to(device)
-landmark_model.load_state_dict(torch.load("landmark_model.pth", map_location=device))
-landmark_model.eval()
+    f = request.files["image"]
+    if f.filename == "":
+        return jsonify({"error": "empty filename"}), 400
 
+    save_path = os.path.join(UPLOAD_DIR, f.filename)
+    f.save(save_path)
 
-# ===== CSV 데이터 로드 =====
-df = pd.read_csv("data_final.csv")
-df['embedding'] = df['embedding'].apply(ast.literal_eval)
-df['landmarks'] = df['landmarks'].apply(ast.literal_eval)
-
-# 랜드마크 기반 feature 추출
-def extract_feat_from_landmarks(landmarks):
-    coords = np.array(landmarks).reshape(-1, 2)
-    return list(FeatureExtractor.extract_features(coords).values())
-
-df['landmark_feat'] = df['landmarks'].apply(extract_feat_from_landmarks)
-
-# ===== 유사도 계산 함수 =====
-def cosine_sim(a, b):
-    return cosine_similarity([a], [b])[0][0]
-
-def get_embedding(img_tensor):
-    with torch.no_grad():
-        feat = embedding_model(img_tensor.unsqueeze(0).to(device))
-    return feat.squeeze().cpu().numpy()
-
-def get_landmark_feat(img_tensor):
-    with torch.no_grad():
-        pred = landmark_model(img_tensor.unsqueeze(0).to(device))
-    coords = pred.view(-1, 2).cpu().numpy()
-    return list(FeatureExtractor.extract_features(coords).values())
-
-import html
-import re
-def clean_text(text):
-    if isinstance(text, str):
-        text = html.unescape(text)  # HTML 엔티티 제거
-        text = re.sub(r'[\n\r\t]', ' ', text)  # 줄바꿈 제거
-        text = re.sub(r'["\'\\]', '', text)    # 큰따옴표, 작은따옴표, 백슬래시 제거
-        return text.strip()
-    return ''
-
-
-# ===== 이미지 서빙 엔드포인트 (Android에서 접근할 때 필요) =====
-@app.route('/images/<path:filename>')
-def serve_image(filename):
-    return send_from_directory('images', filename)
-
-# ===== 예측 API =====
-@app.route('/predict', methods=['POST'])
-def predict():
-    if 'image' not in request.files:
-        return jsonify({'error': '이미지를 첨부해주세요'}), 400
-
+    # (선택) 이미지 열어보기
     try:
-        image = Image.open(request.files['image']).convert('RGB')
-        img_tensor = transform(image)
-
-        user_emb = get_embedding(img_tensor)
-        user_land_feat = get_landmark_feat(img_tensor)
-
-        results = []
-        for _, row in df.iterrows():
-            emb_sim = cosine_sim(user_emb, row['embedding'])
-            land_sim = cosine_sim(user_land_feat, row['landmark_feat'])
-            total_sim = 0 * emb_sim + 1.0 * land_sim
-
-
-            results.append({
-                "before": row['image_before'],  # 예: "b130.jpg"
-                "after": row['image_after'],  
-                "hospital": row['clinic_name'],
-                "doctor": row['doctor_name'],
-                "procedure": clean_text(row["procedure_type"]),
-                "similarity": round(total_sim, 4)
-            })
-
-        # 병원 중복 없이 Top 5 추출
-        seen = set()
-        top5 = []
-        for item in sorted(results, key=lambda x: x['similarity'], reverse=True):
-            if item['hospital'] not in seen:
-                top5.append(item)
-                seen.add(item['hospital'])
-            if len(top5) == 10:
-                break
-
-        return jsonify(top5)
-
+        _ = Image.open(save_path).convert("RGB")
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({'error': str(e)}), 500
+        return jsonify({"error": f"invalid image: {e}"}), 400
 
-# ===== 서버 실행 =====
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
+    result = find_similar_eyes(save_path)
+    return jsonify(result)
+    
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
